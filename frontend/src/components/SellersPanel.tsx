@@ -152,6 +152,14 @@ export default function SellersPanel({ sellersUrl }: { sellersUrl: string }) {
                       {seller.fare_name && (
                         <span className="text-[11px] text-slate-500">Tarifa {seller.fare_name}</span>
                       )}
+                      {seller.is_affiliate && (
+                        <span
+                          title="O Trivio pode receber comissão se você comprar por este link, sem custo extra."
+                          className="text-[11px] text-slate-500"
+                        >
+                          · Parceiro
+                        </span>
+                      )}
                     </div>
                     {seller.specificity === "search_results" && (
                       <p className="text-[11px] text-slate-500">Abre a busca no site: escolha o voo de novo lá.</p>
@@ -187,6 +195,7 @@ export default function SellersPanel({ sellersUrl }: { sellersUrl: string }) {
             <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
             <span>
               {state.data.notice} O Trivio não vende passagens: a compra é feita no site do vendedor.
+              {state.data.affiliate_notice && ` ${state.data.affiliate_notice}`}
             </span>
           </p>
         </>

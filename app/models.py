@@ -258,6 +258,11 @@ class SellerLink(Base):
     currency = Column(String(3))
     price_status = Column(String(20))
     url = Column(String(2048), nullable=False)
+    # Link de afiliado (Awin/Travelpayouts) para o mesmo destino, quando o vendedor tem
+    # programa configurado; o `/go` prefere este. Montado pelo Trivio ou devolvido pela API
+    # da rede, sempre validado (app/services/affiliates.py).
+    affiliate_url = Column(String(2048))
+    affiliate_network = Column(String(20))                        # 'awin', 'travelpayouts' ou nulo
     created_at = Column(DateTime, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
 
@@ -279,6 +284,7 @@ class OutboundClick(Base):
     travel_date = Column(String(10))
     displayed_price = Column(Float)
     currency = Column(String(3))
+    affiliate_network = Column(String(20))                        # rede usada na saída, se houve
     clicked_at = Column(DateTime, nullable=False, index=True)
 
 

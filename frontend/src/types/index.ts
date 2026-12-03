@@ -153,6 +153,8 @@ export interface SellerOffer {
   observed_at: string;
   /** Rota de saída do Trivio (`/go/{id}`), que registra o clique e redireciona. */
   go_url: string;
+  /** O link de saída passa por um programa de afiliado (o Trivio pode receber comissão). */
+  is_affiliate?: boolean;
 }
 
 export interface AirSellersResponse {
@@ -164,4 +166,6 @@ export interface AirSellersResponse {
   cache_age_seconds?: number | null;
   sellers: SellerOffer[];
   notice: string;
+  /** Aviso de comissão, presente quando algum vendedor da lista é parceiro. */
+  affiliate_notice?: string | null;
 }

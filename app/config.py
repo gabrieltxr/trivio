@@ -5,7 +5,7 @@ defaults for local development and production.
 """
 
 from functools import lru_cache
-from typing import List, Optional
+from typing import Dict, List, Optional
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -81,7 +81,31 @@ class Settings(BaseSettings):
     # entre R$ 33 e R$ 55 conforme o aeroporto; por aeroporto em app/collectors/air/boarding_fees.py.
     DEFAULT_DOMESTIC_BOARDING_FEE_BRL: float = 40.0
 
-    @field_validator("IGNAV_API_KEY", mode="before")
+    # Links de afiliado na saída para o vendedor (/go). Sem os ids, a saída usa o link do
+    # provedor como veio. Cada vendedor só entra depois de aprovado no programa dele.
+    # Awin: id de publisher e, por domínio do vendedor, o id do anunciante (awinmid).
+    #   ex.: AWIN_ADVERTISERS={"voegol.com.br": 12345}
+    AWIN_PUBLISHER_ID: Optional[str] = None
+    AWIN_ADVERTISERS: Dict[str, int] = Field(default_factory=dict)
+    # Travelpayouts: token da API, marker (id do parceiro), trs (id do projeto) e os
+    # domínios dos vendedores cujos programas o projeto assinou. O link de parceiro vem da
+    # API de links; só são aceitos os domínios de TRAVELPAYOUTS_LINK_DOMAINS.
+    TRAVELPAYOUTS_TOKEN: Optional[str] = None
+    TRAVELPAYOUTS_MARKER: Optional[int] = None
+    TRAVELPAYOUTS_TRS: Optional[int] = None
+    TRAVELPAYOUTS_BRAND_DOMAINS: List[str] = Field(default_factory=list)
+    TRAVELPAYOUTS_LINK_DOMAINS: List[str] = Field(default_factory=lambda: ["tp.st", "tp.media"])
+    TRAVELPAYOUTS_TIMEOUT_SECONDS: float = 5.0
+
+    @field_validator("TRAVELPAYOUTS_MARKER", "TRAVELPAYOUTS_TRS", mode="before")
+    @classmethod
+    def _empty_int_is_none(cls, value):
+        """Linha vazia no .env (`TRAVELPAYOUTS_MARKER=`) significa 'não configurado'."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("IGNAV_API_KEY", "TRAVELPAYOUTS_TOKEN", "AWIN_PUBLISHER_ID", mode="before")
     @classmethod
     def _strip_secret(cls, value):
         """Remove espaços e quebras de linha (ex: .env salvo com CRLF); vazio vira None."""

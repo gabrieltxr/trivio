@@ -38,6 +38,7 @@ from app.collectors.base import CollectorError, StandardizedQuote
 from app.config import settings
 from app.database import SessionLocal
 from app.models import ProviderQuery, SellerLink
+from app.services.affiliates import AffiliateLinker, get_affiliate_linker
 
 logger = logging.getLogger("trivio.services.air_quotes")
 
@@ -145,8 +146,10 @@ class AirQuoteService:
         safety_margin: Optional[int] = None,
         cache_max_seconds: Optional[int] = None,
         now: Callable[[], datetime] = _utcnow,
+        affiliate_linker: Optional[AffiliateLinker] = None,
     ):
         self.collector = collector or IgnavCollector()
+        self.affiliate_linker = affiliate_linker or get_affiliate_linker()
         self.provider_name = self.collector.provider_name
         self.session_factory = session_factory
         self.requests_remaining = (
@@ -428,10 +431,30 @@ class AirQuoteService:
             await self._record_async(**base, status="error", billed=1, elapsed_ms=elapsed(), error=str(exc)[:500])
             raise
 
+        await self._attach_affiliate_links(offers)
         payload = await asyncio.to_thread(self._register_sellers, base, offers, observed_at, elapsed())
         logger.info(f"[{self.provider_name}] vendedores {origin}->{destination} {departure_date}: "
                     f"{len(offers)} em {elapsed()}ms")
         return payload
+
+    async def _attach_affiliate_links(self, offers: List[SellerOffer]) -> None:
+        """Dá a cada vendedor o id do `/go` e, se houver programa configurado, o link de afiliado.
+
+        O id sai antes da conversão para servir de `clickref`/`sub_id` na rede (conciliação).
+        A ordem dos vendedores não muda. Falha da rede deixa o link original.
+        """
+        for offer in offers:
+            offer.go_id = secrets.token_urlsafe(16)
+        try:
+            links = await self.affiliate_linker.convert([(offer.go_id, offer.url) for offer in offers])
+        except Exception as exc:   # rede de afiliados nunca derruba a lista de vendedores
+            logger.warning(f"Links de afiliado indisponíveis ({type(exc).__name__})")
+            return
+        for offer in offers:
+            link = links.get(offer.go_id)
+            if link is not None:
+                offer.affiliate_network = link.network
+                offer.affiliate_url = link.url
 
     def _register_sellers(self, base: Dict[str, Any], offers: List[SellerOffer], observed_at: str,
                           elapsed_ms: float) -> Dict[str, Any]:
@@ -439,12 +462,13 @@ class AirQuoteService:
         now = self._now()
         with self.session_factory() as session:
             for offer in offers:
-                offer.go_id = secrets.token_urlsafe(16)
+                offer.go_id = offer.go_id or secrets.token_urlsafe(16)
                 session.add(SellerLink(
                     id=offer.go_id, provider=self.provider_name, seller_name=offer.seller_name[:120],
                     seller_type=offer.seller_type, origin=base["origin"], destination=base["destination"],
                     travel_date=base["travel_date"], price=offer.price, currency=offer.currency,
-                    price_status=offer.price_status, url=offer.url[:2048], created_at=now,
+                    price_status=offer.price_status, url=offer.url[:2048],
+                    affiliate_url=offer.affiliate_url, affiliate_network=offer.affiliate_network, created_at=now,
                     expires_at=now + timedelta(seconds=SELLER_LINK_TTL_SECONDS),
                 ))
             payload = {"observed_at": observed_at, "offers": [offer.model_dump() for offer in offers]}
@@ -472,12 +496,14 @@ class AirQuoteService:
 def pick_booking_url(offers: List[SellerOffer]) -> Optional[str]:
     """Link para o redirecionamento direto: companhia com o voo já selecionado, depois voo exato.
 
+    Usa o link de afiliado do vendedor escolhido quando existe (a escolha não depende dele).
+
     Dentro de cada grupo vale a ordem de `parse_booking_links` (preço confirmado e menor preço).
     """
     if not offers:
         return None
     ranked = sorted(offers, key=lambda o: (o.specificity != "exact_flight", o.seller_type != "airline"))
-    return ranked[0].url
+    return ranked[0].affiliate_url or ranked[0].url
 
 
 _default_service: Optional[AirQuoteService] = None

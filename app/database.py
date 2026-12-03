@@ -73,6 +73,13 @@ _ADDED_COLUMNS = {
     "bus_schedules": {
         "feed": "VARCHAR(40)",
     },
+    "seller_links": {
+        "affiliate_url": "VARCHAR(2048)",
+        "affiliate_network": "VARCHAR(20)",
+    },
+    "outbound_clicks": {
+        "affiliate_network": "VARCHAR(20)",
+    },
 }
 
 

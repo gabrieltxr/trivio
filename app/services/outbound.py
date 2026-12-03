@@ -4,8 +4,12 @@ Só redireciona para links registrados em `seller_links`, que o serviço aéreo 
 da resposta do provedor. O navegador conhece apenas o id opaco; não existe parâmetro com
 URL, então a rota não pode ser usada como redirecionador aberto.
 
+Quando o vendedor tem programa de afiliado configurado, o destino é o link de afiliado
+registrado junto (Awin ou Travelpayouts, ver `app/services/affiliates.py`), que leva ao
+mesmo site do vendedor.
+
 Cada clique vira uma linha em `outbound_clicks` sem dado pessoal (LGPD): vendedor, rota,
-preço exibido e horário.
+preço exibido, rede de afiliado usada e horário.
 """
 
 from dataclasses import dataclass
@@ -49,7 +53,8 @@ def resolve_and_record_click(db: Session, go_id: str, now: Callable[[], datetime
     db.add(OutboundClick(
         link_id=link.id, seller_name=link.seller_name, seller_type=link.seller_type,
         origin=link.origin, destination=link.destination, travel_date=link.travel_date,
-        displayed_price=link.price, currency=link.currency, clicked_at=moment,
+        displayed_price=link.price, currency=link.currency, affiliate_network=link.affiliate_network,
+        clicked_at=moment,
     ))
     db.commit()
-    return GoResolution("ok", link.url)
+    return GoResolution("ok", link.affiliate_url or link.url)

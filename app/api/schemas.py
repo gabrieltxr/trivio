@@ -155,6 +155,7 @@ class SellerOfferResponse(BaseModel):
     price_status: Optional[str] = Field(None, description="'verified', 'unverified' ou nulo (sem preço)")
     observed_at: str
     go_url: str
+    is_affiliate: bool = Field(False, description="O link de saída passa por um programa de afiliado")
 
 
 class AirSellersResponse(BaseModel):
@@ -166,3 +167,4 @@ class AirSellersResponse(BaseModel):
     cache_age_seconds: Optional[int] = None
     sellers: List[SellerOfferResponse]
     notice: str
+    affiliate_notice: Optional[str] = None

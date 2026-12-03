@@ -475,6 +475,11 @@ async def air_booking_link(
     return RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
 
 
+AFFILIATE_NOTICE = (
+    "Alguns links são de parceria: o Trivio pode receber comissão se você comprar, sem custo extra "
+    "para você. A comissão não muda a ordem dos vendedores."
+)
+
 SELLERS_NOTICE = (
     "Preços consultados no provedor no horário indicado. O valor final, a disponibilidade e as "
     "regras da tarifa são definidos no site do vendedor e podem mudar."
@@ -529,11 +534,16 @@ async def air_sellers(
         from_cache=result.tier != "live",
         cache_age_seconds=result.cache_age_seconds,
         sellers=[
-            SellerOfferResponse(**offer.model_dump(exclude={"url", "go_id", "provider_type"}), go_url=go_url(offer.go_id))
+            SellerOfferResponse(
+                **offer.model_dump(exclude={"url", "go_id", "provider_type", "affiliate_url", "affiliate_network"}),
+                go_url=go_url(offer.go_id),
+                is_affiliate=bool(offer.affiliate_network),
+            )
             for offer in result.offers
             if offer.go_id
         ],
         notice=SELLERS_NOTICE,
+        affiliate_notice=AFFILIATE_NOTICE if any(o.affiliate_network for o in result.offers) else None,
     )
 
 

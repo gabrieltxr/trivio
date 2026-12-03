@@ -306,6 +306,10 @@ class SellerOffer(BaseModel):
     url: str
     observed_at: str                         # ISO UTC da consulta ao provedor
     go_id: Optional[str] = None              # preenchido pelo serviço ao registrar o link
+    # Preenchidos pelo serviço quando o vendedor tem programa de afiliado configurado.
+    # Também ficam fora da resposta da API: o navegador só vê o `/go`.
+    affiliate_network: Optional[str] = None
+    affiliate_url: Optional[str] = None
 
 
 def normalize_seller_url(raw: Any) -> Optional[str]:
