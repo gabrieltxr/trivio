@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { FareQuote, PriceThermometerData } from "@/types";
 import { formatDuration, formatTime } from "@/lib/format";
+import PriceSourceBadge from "@/components/PriceSourceBadge";
 
 type SortCriterion = "TRIVIO_SCORE" | "PRICE_ASC" | "DURATION_ASC";
 
@@ -203,20 +204,7 @@ export default memo(function QuoteCard({
                     Conexão Híbrida
                   </span>
                 )}
-                {isSimulated && (
-                  <span
-                    title={meta.simulation_notice || "Estimativa, sem tarifa real de mercado."}
-                    className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-300"
-                  >
-                    {meta.price_basis === "antt_projection+ignav"
-                      ? "Ônibus estimado (ANTT) + voo ao vivo"
-                      : meta.price_basis === "antt_projection"
-                      ? "Estimativa ANTT"
-                      : meta.price_basis === "gtfs_fare_regulated"
-                      ? "Horário GTFS · tarifa regulada"
-                      : "Estimativa"}
-                  </span>
-                )}
+                <PriceSourceBadge quote={quote} />
               </div>
             </div>
 
