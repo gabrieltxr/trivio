@@ -113,6 +113,13 @@ export interface FareQuote {
     /** Origem do preço: "antt_projection" (ônibus) ou "antt_projection+ignav" (conexão). */
     price_basis?: string;
     booking_url?: string;
+    /** Instante (ISO, UTC) em que o provedor ao vivo observou o preço. */
+    price_observed_at?: string | null;
+    /** Situação do preço no provedor ao vivo: "verified" ou "unverified". */
+    price_status?: string | null;
+    /** O provedor devolveu o mesmo preço para voos distintos: preço sob suspeita. */
+    price_suspect?: boolean;
+    price_suspect_flights?: number;
     [key: string]: unknown;
   };
 }
