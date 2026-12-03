@@ -113,6 +113,8 @@ export interface FareQuote {
     /** Origem do preço: "antt_projection" (ônibus) ou "antt_projection+ignav" (conexão). */
     price_basis?: string;
     booking_url?: string;
+    /** Endpoint do Trivio que lista os vendedores do voo (consulta paga, só no clique). */
+    sellers_url?: string;
     /** Instante (ISO, UTC) em que o provedor ao vivo observou o preço. */
     price_observed_at?: string | null;
     /** Situação do preço no provedor ao vivo: "verified" ou "unverified". */
@@ -134,4 +136,32 @@ export interface HackerFareCombination {
   hack_description: string;
   outbound: FareQuote;
   inbound: FareQuote;
+}
+
+/** Um ponto de venda do voo (companhia ou agência), vindo de `/api/v1/air/sellers`. */
+export interface SellerOffer {
+  seller_name: string;
+  /** "airline" (direto da companhia), "agency" ou "other". */
+  seller_type: string;
+  fare_name?: string | null;
+  /** "exact_flight" (voo já selecionado) ou "search_results" (abre a busca no site). */
+  specificity?: string | null;
+  price?: number | null;
+  currency?: string | null;
+  /** "verified", "unverified" ou nulo quando o provedor não informou preço. */
+  price_status?: string | null;
+  observed_at: string;
+  /** Rota de saída do Trivio (`/go/{id}`), que registra o clique e redireciona. */
+  go_url: string;
+}
+
+export interface AirSellersResponse {
+  origin: string;
+  destination: string;
+  departure_date: string;
+  observed_at: string;
+  from_cache: boolean;
+  cache_age_seconds?: number | null;
+  sellers: SellerOffer[];
+  notice: string;
 }

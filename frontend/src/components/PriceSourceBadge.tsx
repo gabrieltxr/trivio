@@ -36,11 +36,9 @@ export default function PriceSourceBadge({ quote }: { quote: FareQuote }) {
   }
 
   const observedAt = typeof meta.price_observed_at === "string" ? meta.price_observed_at : null;
-  const age = observedAt ? formatAge(observedAt, now) : null;
-  const ageSuffix = age ? ` · ${age}` : "";
-  const observedText = observedAt ? `Consultado em ${formatDateTime(observedAt)}.` : "";
 
   if (meta.price_suspect === true) {
+    const observedText = observedAt ? `Consultado em ${formatDateTime(observedAt)}.` : "";
     return (
       <span
         title={`O provedor devolveu o mesmo preço para ${meta.price_suspect_flights ?? "vários"} voos diferentes. Confira na oferta antes de decidir. ${observedText}`.trim()}
@@ -52,10 +50,37 @@ export default function PriceSourceBadge({ quote }: { quote: FareQuote }) {
     );
   }
 
-  if (meta.price_status === "unverified") {
+  return (
+    <LivePriceBadge
+      observedAt={observedAt}
+      status={typeof meta.price_status === "string" ? meta.price_status : null}
+      now={now}
+    />
+  );
+}
+
+/**
+ * Selo de preço ao vivo, com a idade da consulta. Usado no card e na lista de vendedores.
+ * `status` "unverified" vira "não confirmado"; sem `status` (preço não informado), "sem preço".
+ * Recebe `now` de quem já assina o relógio, para não criar uma assinatura por linha.
+ */
+export function LivePriceBadge({
+  observedAt,
+  status,
+  now,
+}: {
+  observedAt: string | null;
+  status: string | null;
+  now: number;
+}) {
+  const age = observedAt ? formatAge(observedAt, now) : null;
+  const ageSuffix = age ? ` · ${age}` : "";
+  const observedText = observedAt ? `Consultado em ${formatDateTime(observedAt)}.` : "";
+
+  if (status === "unverified") {
     return (
       <span
-        title={`Preço ao vivo ainda não confirmado pela companhia. Pode mudar na oferta. ${observedText}`.trim()}
+        title={`Preço ao vivo ainda não confirmado pelo vendedor. Pode mudar na oferta. ${observedText}`.trim()}
         className={`${BASE} bg-amber-50 text-amber-900 border-amber-300`}
       >
         <Radio className="w-3.5 h-3.5 text-amber-600" />

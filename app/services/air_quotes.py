@@ -15,11 +15,12 @@ mostrar zero voos como se fosse sucesso.
 """
 
 import asyncio
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -27,11 +28,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.cache.ttl_policy import calculate_ttl
-from app.collectors.air.ignav import IgnavCollector, IgnavRequestError
+from app.collectors.air.ignav import (
+    IgnavCollector,
+    IgnavRequestError,
+    SellerOffer,
+    parse_booking_links,
+)
 from app.collectors.base import CollectorError, StandardizedQuote
 from app.config import settings
 from app.database import SessionLocal
-from app.models import ProviderQuery
+from app.models import ProviderQuery, SellerLink
 
 logger = logging.getLogger("trivio.services.air_quotes")
 
@@ -40,6 +46,14 @@ logger = logging.getLogger("trivio.services.air_quotes")
 EMPTY_RESULT_CODES = {"route_not_found", "unsupported_search"}
 
 BOOKING_LINK_TTL_SECONDS = 1800   # o Ignav reaproveita resultados por até 30 min
+
+# Quanto tempo um `/go/{id}` continua redirecionando. Maior que o cache dos vendedores
+# (30 min) para a lista em cache nunca apontar para link já expirado; depois disso o
+# preço exibido está velho demais e o usuário deve pesquisar de novo.
+SELLER_LINK_TTL_SECONDS = 24 * 3600
+
+# 404 sem vendedor para o itinerário: o Ignav documenta que não cobra a request.
+NO_SELLERS_CODES = {"itinerary_not_found"}
 
 # Com menos voos que isso, um preço repetido pode ser coincidência; a partir daqui, é suspeito.
 UNIFORM_PRICE_MIN_FLIGHTS = 3
@@ -104,12 +118,23 @@ def quote_from_dict(data: Dict[str, Any]) -> StandardizedQuote:
     return StandardizedQuote(**values)
 
 
+@dataclass
+class SellersResult:
+    """Vendedores de um voo, já com o `go_id` de cada link registrado."""
+
+    offers: List[SellerOffer]
+    observed_at: str                      # ISO UTC da consulta ao provedor
+    tier: str                             # 'live', 'cache' ou 'coalesced'
+    cache_age_seconds: Optional[int] = None
+
+
 class AirQuoteService:
     """Busca de voos só ida com cache, orçamento e coalescência."""
 
     modal = "AIR"
 
     _inflight: Dict[str, "asyncio.Future[List[Dict[str, Any]]]"] = {}
+    _inflight_sellers: Dict[str, "asyncio.Future[Dict[str, Any]]"] = {}
 
     def __init__(
         self,
@@ -319,63 +344,140 @@ class AirQuoteService:
                 stats["cache_age_seconds"] = cache_age_seconds
         return quotes
 
-    # ------------------------------------------------------------------ link de compra
+    # ------------------------------------------------------------------ vendedores e link de compra
 
-    async def get_booking_url(self, ignav_id: str, origin: str, destination: str, departure_date: str,
-                              carrier_code: Optional[str] = None, flight_number: Optional[str] = None) -> str:
-        """URL de compra do voo escolhido. Custa uma request; fica em cache por 30 min."""
-        params = {"ignav_id": ignav_id}
-        query_key = build_query_key(self.provider_name, "booking_link", params)
-        hit = await asyncio.to_thread(
-            self._lookup_or_check_budget, "booking_link", query_key, require_payload=True,
-        )
-        if hit is not None:
-            return hit[0]["url"]
+    def _iso_now(self) -> str:
+        return self._now().replace(microsecond=0).isoformat() + "Z"
 
+    async def get_sellers(self, ignav_id: str, origin: str, destination: str, departure_date: str,
+                          carrier_code: Optional[str] = None, flight_number: Optional[str] = None) -> SellersResult:
+        """Todos os vendedores do voo (companhias e agências), ordenados.
+
+        Custa uma request ao provedor; fica em cache por 30 min, respeita o saldo e junta
+        cliques simultâneos numa só chamada. Cada link sai registrado em `seller_links`
+        para o `/go/{id}`.
+        """
+        query_key = build_query_key(self.provider_name, "sellers", {"ignav_id": ignav_id, "allow_third_party": True})
+
+        # Mesmo cuidado da busca: o future é registrado antes de qualquer await.
+        inflight = self._inflight_sellers.get(query_key)
+        if inflight is not None:
+            payload = await asyncio.shield(inflight)
+            return self._sellers_from_payload(payload, "coalesced")
+
+        future: "asyncio.Future[Dict[str, Any]]" = asyncio.get_running_loop().create_future()
+        self._inflight_sellers[query_key] = future
+        try:
+            hit = await asyncio.to_thread(self._lookup_or_check_budget, "sellers", query_key, True)
+            if hit is not None:
+                payload, age = hit
+                result = self._sellers_from_payload(payload, "cache", age)
+            else:
+                payload = await self._fetch_sellers(
+                    query_key, ignav_id, origin.upper(), destination.upper(), departure_date, carrier_code, flight_number,
+                )
+                result = self._sellers_from_payload(payload, "live")
+            future.set_result(payload)
+        except BaseException as exc:
+            future.set_exception(exc)
+            future.exception()
+            raise
+        finally:
+            self._inflight_sellers.pop(query_key, None)
+        return result
+
+    @staticmethod
+    def _sellers_from_payload(payload: Dict[str, Any], tier: str, age: Optional[int] = None) -> SellersResult:
+        offers = [SellerOffer(**item) for item in payload.get("offers") or []]
+        return SellersResult(offers=offers, observed_at=payload.get("observed_at") or "", tier=tier,
+                             cache_age_seconds=age)
+
+    async def _fetch_sellers(self, query_key: str, ignav_id: str, origin: str, destination: str,
+                             departure_date: str, carrier_code: Optional[str],
+                             flight_number: Optional[str]) -> Dict[str, Any]:
         started = time.perf_counter()
-        base = dict(kind="booking_link", query_key=query_key, origin=origin.upper(),
-                    destination=destination.upper(), travel_date=departure_date)
+        base = dict(kind="sellers", query_key=query_key, origin=origin, destination=destination,
+                    travel_date=departure_date)
+        observed_at = self._iso_now()
+
+        def elapsed() -> float:
+            return round((time.perf_counter() - started) * 1000, 1)
+
         try:
             response = await self.collector.client.booking_links(
                 ignav_id, origin, destination, departure_date, carrier_code, flight_number,
             )
+        except IgnavRequestError as exc:
+            if exc.code in NO_SELLERS_CODES:
+                payload = {"observed_at": observed_at, "offers": []}
+                await self._record_async(**base, status="empty", billed=0, quotes_count=0, elapsed_ms=elapsed(),
+                                         error=str(exc)[:500], payload=payload,
+                                         expires_at=self._now() + timedelta(seconds=BOOKING_LINK_TTL_SECONDS))
+                return payload
+            await self._record_async(**base, status="error", billed=0, elapsed_ms=elapsed(), error=str(exc)[:500])
+            raise
         except Exception as exc:
-            await self._record_async(**base, status="error", billed=0,
-                                     elapsed_ms=round((time.perf_counter() - started) * 1000, 1),
+            await self._record_async(**base, status="error", billed=0, elapsed_ms=elapsed(),
                                      error=f"{type(exc).__name__}: {exc}"[:500])
             raise
 
-        url = pick_booking_url(response)
-        await self._record_async(
-            **base, status="ok" if url else "empty", billed=1, quotes_count=1 if url else 0,
-            elapsed_ms=round((time.perf_counter() - started) * 1000, 1),
-            payload={"url": url} if url else None,
-            expires_at=self._now() + timedelta(seconds=BOOKING_LINK_TTL_SECONDS),
-        )
+        try:
+            offers = parse_booking_links(response, observed_at)
+        except CollectorError as exc:
+            # A request saiu e foi cobrada; registramos para o saldo não ficar otimista.
+            await self._record_async(**base, status="error", billed=1, elapsed_ms=elapsed(), error=str(exc)[:500])
+            raise
+
+        payload = await asyncio.to_thread(self._register_sellers, base, offers, observed_at, elapsed())
+        logger.info(f"[{self.provider_name}] vendedores {origin}->{destination} {departure_date}: "
+                    f"{len(offers)} em {elapsed()}ms")
+        return payload
+
+    def _register_sellers(self, base: Dict[str, Any], offers: List[SellerOffer], observed_at: str,
+                          elapsed_ms: float) -> Dict[str, Any]:
+        """Grava os links para o `/go` e a consulta (cache + saldo) numa transação só."""
+        now = self._now()
+        with self.session_factory() as session:
+            for offer in offers:
+                offer.go_id = secrets.token_urlsafe(16)
+                session.add(SellerLink(
+                    id=offer.go_id, provider=self.provider_name, seller_name=offer.seller_name[:120],
+                    seller_type=offer.seller_type, origin=base["origin"], destination=base["destination"],
+                    travel_date=base["travel_date"], price=offer.price, currency=offer.currency,
+                    price_status=offer.price_status, url=offer.url[:2048], created_at=now,
+                    expires_at=now + timedelta(seconds=SELLER_LINK_TTL_SECONDS),
+                ))
+            payload = {"observed_at": observed_at, "offers": [offer.model_dump() for offer in offers]}
+            session.add(ProviderQuery(
+                provider=self.provider_name, requested_at=now, **base,
+                status="ok" if offers else "empty", billed=1, quotes_count=len(offers), elapsed_ms=elapsed_ms,
+                payload=payload, expires_at=now + timedelta(seconds=BOOKING_LINK_TTL_SECONDS),
+            ))
+            session.commit()
+        return payload
+
+    async def get_booking_url(self, ignav_id: str, origin: str, destination: str, departure_date: str,
+                              carrier_code: Optional[str] = None, flight_number: Optional[str] = None) -> str:
+        """URL de compra preferida do voo (redirecionamento direto, usado pela conexão hacker).
+
+        Sai da mesma consulta de vendedores, então divide cache e custo com `get_sellers`.
+        """
+        result = await self.get_sellers(ignav_id, origin, destination, departure_date, carrier_code, flight_number)
+        url = pick_booking_url(result.offers)
         if not url:
             raise CollectorError("O provedor não devolveu link de compra para este voo.")
         return url
 
 
-def pick_booking_url(response: Dict[str, Any]) -> Optional[str]:
-    """Escolhe o melhor link: companhia aérea com o voo já selecionado, depois qualquer voo exato."""
-    links = [
-        link
-        for option in (response.get("booking_options") or [])
-        for link in (option.get("links") or [])
-        if link.get("url")
-    ]
-    if not links:
+def pick_booking_url(offers: List[SellerOffer]) -> Optional[str]:
+    """Link para o redirecionamento direto: companhia com o voo já selecionado, depois voo exato.
+
+    Dentro de cada grupo vale a ordem de `parse_booking_links` (preço confirmado e menor preço).
+    """
+    if not offers:
         return None
-
-    def rank(link: Dict[str, Any]) -> tuple:
-        return (
-            link.get("specificity") != "exact_flight",
-            link.get("provider_type") != "airline",
-        )
-
-    url = sorted(links, key=rank)[0]["url"].strip()
-    return url if url.startswith(("http://", "https://")) else f"https://{url}"
+    ranked = sorted(offers, key=lambda o: (o.specificity != "exact_flight", o.seller_type != "airline"))
+    return ranked[0].url
 
 
 _default_service: Optional[AirQuoteService] = None
