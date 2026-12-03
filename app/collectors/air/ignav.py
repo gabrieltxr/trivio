@@ -11,16 +11,29 @@ O que a API entrega, conferido numa resposta real (CGH->SDU, 07/11/2026):
   - não traz link de compra: ele sai do endpoint de booking links, sob demanda,
     a partir do `ignav_id` (token opaco da conta, válido para a busca que o gerou).
 
+Booking links (schema documentado em https://ignav.com/docs/booking-links e no OpenAPI,
+conferido em 03/12/2026) e numa resposta real (CGH->SDU, G3 1020, 03/12/2026):
+  - `booking_options[]`, cada um com `legs` e `links[]` (alternativas para os mesmos trechos);
+  - cada link: `provider_name`, `url` (obrigatórios; a URL pode vir sem esquema),
+    `provider_type` ('airline' | 'third_party' | null), `specificity`
+    ('exact_flight' | 'search_results' | null), `fare_name`, `price` ({amount, currency,
+    status 'verified'|'unverified'} ou null) e `baggage_pricing`;
+  - por padrão só companhias; `allow_third_party: true` inclui agências (OTAs).
+  - na resposta real só veio a Gol, sem agências nem `specificity`/`fare_name`, mesmo com
+    `allow_third_party: true`; a URL vem com utm do Google Flights e `gclid` (o clique
+    é atribuído ao Google, não ao Trivio).
+
 Cobrança: por request bem-sucedida. Quem controla cache e orçamento é o
 `app.services.air_quotes.AirQuoteService`; este módulo só fala com a API.
 """
 
 from datetime import datetime
 import logging
-from typing import Any, Dict, List, Optional
-from urllib.parse import urlencode
+from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import urlencode, urlsplit
 
 import httpx
+from pydantic import BaseModel
 
 from app.collectors.air.boarding_fees import boarding_fee_brl
 from app.collectors.air.carriers import canonical_carrier_name
@@ -124,6 +137,26 @@ def booking_link_url(
     return f"{settings.PUBLIC_API_BASE_URL.rstrip('/')}/api/v1/air/booking-link?{query}"
 
 
+def sellers_url(
+    ignav_id: str,
+    origin: str,
+    destination: str,
+    departure_date: str,
+    carrier_code: Optional[str],
+    flight_number: Optional[str],
+) -> str:
+    """Endpoint do Trivio que lista os vendedores do voo (consulta paga, só quando o usuário pede)."""
+    query = urlencode({
+        "ignav_id": ignav_id,
+        "origin": origin,
+        "destination": destination,
+        "departure_date": departure_date,
+        "carrier_code": carrier_code or "",
+        "flight_number": flight_number or "",
+    })
+    return f"{settings.PUBLIC_API_BASE_URL.rstrip('/')}/api/v1/air/sellers?{query}"
+
+
 def parse_ignav_one_way(
     payload: Dict[str, Any],
     origin_iata: str,
@@ -219,9 +252,9 @@ def parse_ignav_one_way(
                 "ignav_id": ignav_id,
             }
             if ignav_id:
-                metadata["booking_url"] = booking_link_url(
-                    ignav_id, origin_iata, dest_iata, departure_date, carrier_code, first.get("flight_number"),
-                )
+                link_args = (ignav_id, origin_iata, dest_iata, departure_date, carrier_code, first.get("flight_number"))
+                metadata["booking_url"] = booking_link_url(*link_args)
+                metadata["sellers_url"] = sellers_url(*link_args)
 
             quotes.append(StandardizedQuote(
                 origin_external_id=origin_iata,
@@ -246,6 +279,125 @@ def parse_ignav_one_way(
     if any(skipped.values()):
         logger.info(f"[ignav] {origin_iata}->{dest_iata}: itinerários descartados {skipped}")
     return quotes
+
+
+# ------------------------------------------------------------------ vendedores (booking links)
+
+SellerType = Literal["airline", "agency", "other"]
+
+_SELLER_TYPES = {"airline": "airline", "third_party": "agency"}
+
+
+class SellerOffer(BaseModel):
+    """Um ponto de venda do voo: companhia ou agência, com o preço que o provedor viu.
+
+    `url` é a página do vendedor como veio do provedor (com esquema). Ela não vai para o
+    navegador: o frontend recebe só o `/go/{id}` registrado pelo serviço.
+    """
+
+    seller_name: str
+    seller_type: SellerType
+    provider_type: Optional[str] = None      # valor cru do provedor, para auditoria
+    fare_name: Optional[str] = None
+    specificity: Optional[str] = None        # 'exact_flight', 'search_results' ou None
+    price: Optional[float] = None
+    currency: Optional[str] = None
+    price_status: Optional[str] = None       # 'verified', 'unverified' ou None (sem preço)
+    url: str
+    observed_at: str                         # ISO UTC da consulta ao provedor
+    go_id: Optional[str] = None              # preenchido pelo serviço ao registrar o link
+    # Preenchidos pelo serviço quando o vendedor tem programa de afiliado configurado.
+    # Também ficam fora da resposta da API: o navegador só vê o `/go`.
+    affiliate_network: Optional[str] = None
+    affiliate_url: Optional[str] = None
+
+
+def normalize_seller_url(raw: Any) -> Optional[str]:
+    """URL absoluta http(s) do vendedor ou None. O Ignav às vezes manda sem esquema."""
+    if not isinstance(raw, str):
+        return None
+    url = raw.strip()
+    if not url or any(ch in url for ch in "\r\n\t "):
+        return None
+    if "://" not in url:
+        if url.startswith("//") or ":" in url.split("/", 1)[0].split(".")[0]:
+            return None   # 'javascript:...', 'data:...' e afins
+        url = f"https://{url}"
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or "." not in parts.hostname:
+        return None
+    return url
+
+
+def seller_sort_key(offer: SellerOffer) -> tuple:
+    """Preço confirmado primeiro; depois o menor preço; depois voo exato antes de lista de busca.
+
+    Links sem preço vão para o fim (o provedor não garante nada sobre eles). O nome do
+    vendedor só desempata, para a ordem ser estável entre consultas.
+    """
+    return (
+        offer.price_status != "verified",
+        offer.price is None,
+        offer.price if offer.price is not None else 0.0,
+        offer.specificity != "exact_flight",
+        offer.seller_type != "airline",
+        offer.seller_name.lower(),
+    )
+
+
+def parse_booking_links(payload: Dict[str, Any], observed_at: str) -> List[SellerOffer]:
+    """Todos os vendedores de `/api/fares/booking-links`, normalizados e ordenados.
+
+    Só ida: os `links` de todas as opções são alternativas para o mesmo voo. Links sem URL
+    utilizável (sem host, esquema que não é http/https) são descartados.
+    """
+    options = payload.get("booking_options")
+    if not isinstance(options, list):
+        raise CollectorParsingError("Resposta do Ignav sem a lista 'booking_options'.")
+
+    offers: List[SellerOffer] = []
+    seen = set()
+    dropped = 0
+    for option in options:
+        for link in (option or {}).get("links") or []:
+            if not isinstance(link, dict):
+                dropped += 1
+                continue
+            url = normalize_seller_url(link.get("url"))
+            name = str(link.get("provider_name") or "").strip()
+            if not url or not name:
+                dropped += 1
+                continue
+            price = link.get("price") if isinstance(link.get("price"), dict) else {}
+            amount = price.get("amount")
+            try:
+                amount = float(amount) if amount is not None else None
+            except (TypeError, ValueError):
+                amount = None
+            if amount is not None and amount <= 0:
+                amount = None   # valor zero é placeholder do provedor, não preço
+            provider_type = link.get("provider_type")
+            offer = SellerOffer(
+                seller_name=name,
+                seller_type=_SELLER_TYPES.get(provider_type, "other"),
+                provider_type=provider_type,
+                fare_name=(link.get("fare_name") or None),
+                specificity=link.get("specificity"),
+                price=round(amount, 2) if amount is not None else None,
+                currency=(str(price.get("currency") or "").upper() or None) if amount is not None else None,
+                price_status=price.get("status") if amount is not None else None,
+                url=url,
+                observed_at=observed_at,
+            )
+            key = (offer.seller_name, offer.fare_name, offer.url)
+            if key in seen:
+                continue
+            seen.add(key)
+            offers.append(offer)
+
+    if dropped:
+        logger.info(f"[ignav] booking links descartados por URL ou nome inválido: {dropped}")
+    return sorted(offers, key=seller_sort_key)
 
 
 class IgnavClient:
@@ -304,13 +456,15 @@ class IgnavClient:
         carrier_code: Optional[str] = None,
         flight_number: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Links de compra. A API aceita UM modo de busca por vez (ignav_id OU dados do voo).
+        """Links de compra de companhias e agências (`allow_third_party`).
 
-        Tenta pelo `ignav_id`; se ele não existir mais (expira com a busca que o gerou),
-        tenta pelos dados do voo, quando informados.
+        A API aceita UM modo de busca por vez (ignav_id OU dados do voo). Tenta pelo
+        `ignav_id`; se ele não existir mais (expira com a busca que o gerou), tenta pelos
+        dados do voo, quando informados. No modo manual o padrão é só companhias, então
+        `allow_third_party` vai explícito nos dois modos.
         """
         try:
-            return await self._post("/api/fares/booking-links", {"ignav_id": ignav_id})
+            return await self._post("/api/fares/booking-links", {"ignav_id": ignav_id, "allow_third_party": True})
         except IgnavRequestError as exc:
             if exc.code != "ignav_id_not_found" or not (carrier_code and flight_number):
                 raise
@@ -323,6 +477,7 @@ class IgnavClient:
             "outbound_flight_number": flight_number,
             "adults": 1,
             "market": self.market,
+            "allow_third_party": True,
         })
 
 

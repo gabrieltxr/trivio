@@ -11,12 +11,13 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.schemas import (
+    AirSellersResponse,
     CachedSearchResponse,
     CatchmentQueryResponse,
     CatchmentTerminalResponse,
@@ -25,6 +26,7 @@ from app.api.schemas import (
     HubDetailResponse,
     LocationSuggestion,
     RoadFareProjectionResponse,
+    SellerOfferResponse,
     TerminalBase,
 )
 from app.analyzers.road_fare_projection import project_route_fare
@@ -35,10 +37,14 @@ from app.geo.catchment import CatchmentFinder
 from app.geo.entity_resolver import HUB_CODE_PREFIX, hub_metro_code, normalize_text
 from app.models import FareQuote, Hub, ModalType, Terminal
 from app.services.air_quotes import AirProviderUnavailableError, get_air_quote_service
+from app.services.outbound import GO_ID_PATTERN, go_url, resolve_and_record_click
 
 logger = logging.getLogger("trivio.api.routes")
 
 router = APIRouter(prefix="/api/v1", tags=["Travel Intelligence"])
+
+# Rota de saída para o site do vendedor, fora do /api/v1: é o link que o usuário clica.
+go_router = APIRouter(tags=["Metabuscador"])
 
 
 # ==============================================================================
@@ -452,11 +458,7 @@ async def air_booking_link(
 
     Fica em cache por 30 minutos e respeita o mesmo orçamento mensal das buscas.
     """
-    if not booking_link_limiter.allow(client_key(request.client)):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Limite de links de compra por hora atingido. Tente de novo mais tarde.",
-        )
+    _check_booking_link_limit(request)
     service = get_air_quote_service()
     try:
         url = await service.get_booking_url(
@@ -471,6 +473,98 @@ async def air_booking_link(
             detail="Não foi possível obter o link de compra agora. Tente pesquisar o voo de novo.",
         )
     return RedirectResponse(url=url, status_code=status.HTTP_302_FOUND)
+
+
+AFFILIATE_NOTICE = (
+    "Alguns links são de parceria: o Trivio pode receber comissão se você comprar, sem custo extra "
+    "para você. A comissão não muda a ordem dos vendedores."
+)
+
+SELLERS_NOTICE = (
+    "Preços consultados no provedor no horário indicado. O valor final, a disponibilidade e as "
+    "regras da tarifa são definidos no site do vendedor e podem mudar."
+)
+
+
+def _check_booking_link_limit(request: Request) -> None:
+    if not booking_link_limiter.allow(client_key(request.client)):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Limite de consultas de compra por hora atingido. Tente de novo mais tarde.",
+        )
+
+
+@router.get(
+    "/air/sellers",
+    response_model=AirSellersResponse,
+    summary="Vendedores do voo (companhia e agências) com preço; consulta sob demanda",
+)
+async def air_sellers(
+    request: Request,
+    ignav_id: str = Query(..., min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+    origin: str = Query(..., min_length=3, max_length=3),
+    destination: str = Query(..., min_length=3, max_length=3),
+    departure_date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    carrier_code: Optional[str] = Query(None, max_length=3),
+    flight_number: Optional[str] = Query(None, max_length=8),
+):
+    """Cada consulta custa uma request ao provedor: só roda quando o usuário abre a lista.
+
+    Mesmo limite por cliente do link de compra; cache de 30 minutos e orçamento do aéreo.
+    """
+    _check_booking_link_limit(request)
+    service = get_air_quote_service()
+    try:
+        result = await service.get_sellers(
+            ignav_id, origin, destination, departure_date, carrier_code or None, flight_number or None,
+        )
+    except AirProviderUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except CollectorError as exc:
+        logger.warning(f"Falha ao obter vendedores ({type(exc).__name__}: {exc})")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Não foi possível consultar os vendedores agora. Tente pesquisar o voo de novo.",
+        )
+    return AirSellersResponse(
+        origin=origin.upper(),
+        destination=destination.upper(),
+        departure_date=departure_date,
+        observed_at=result.observed_at,
+        from_cache=result.tier != "live",
+        cache_age_seconds=result.cache_age_seconds,
+        sellers=[
+            SellerOfferResponse(
+                **offer.model_dump(exclude={"url", "go_id", "provider_type", "affiliate_url", "affiliate_network"}),
+                go_url=go_url(offer.go_id),
+                is_affiliate=bool(offer.affiliate_network),
+            )
+            for offer in result.offers
+            if offer.go_id
+        ],
+        notice=SELLERS_NOTICE,
+        affiliate_notice=AFFILIATE_NOTICE if any(o.affiliate_network for o in result.offers) else None,
+    )
+
+
+@go_router.get(
+    "/go/{go_id}",
+    summary="Registra o clique e redireciona para o site do vendedor",
+    response_class=RedirectResponse,
+)
+def go_to_seller(go_id: str = Path(..., pattern=GO_ID_PATTERN), db: Session = Depends(get_db)):
+    """Só redireciona para links que o provedor devolveu e o Trivio registrou (sem open redirect)."""
+    resolution = resolve_and_record_click(db, go_id)
+    if resolution.status == "expired":
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Este link de oferta expirou. Pesquise o voo de novo para ver os preços atuais.",
+        )
+    if resolution.status != "ok":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link de oferta não encontrado.")
+    response = RedirectResponse(url=resolution.url, status_code=status.HTTP_302_FOUND)
+    response.headers["Cache-Control"] = "no-store"   # cada clique passa por aqui e é contado
+    return response
 
 
 @router.get("/air/usage", summary="Saldo estimado de requests do Ignav (aéreo ao vivo)")

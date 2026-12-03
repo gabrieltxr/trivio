@@ -137,3 +137,34 @@ class RoadFareProjectionResponse(BaseModel):
     confidence: str  # "alta" | "média" | "baixa" | "sem_dados"
     basis: str       # "trip_month" | "recent_level" | "none"
     notice: str
+
+
+# ==============================================================================
+# Metabuscador aéreo: vendedores do voo
+# ==============================================================================
+
+class SellerOfferResponse(BaseModel):
+    """Um vendedor do voo. A URL do vendedor não vem aqui: o botão usa o `go_url`."""
+
+    seller_name: str
+    seller_type: str = Field(description="'airline' (direto da companhia), 'agency' ou 'other'")
+    fare_name: Optional[str] = None
+    specificity: Optional[str] = Field(None, description="'exact_flight', 'search_results' ou nulo")
+    price: Optional[float] = None
+    currency: Optional[str] = None
+    price_status: Optional[str] = Field(None, description="'verified', 'unverified' ou nulo (sem preço)")
+    observed_at: str
+    go_url: str
+    is_affiliate: bool = Field(False, description="O link de saída passa por um programa de afiliado")
+
+
+class AirSellersResponse(BaseModel):
+    origin: str
+    destination: str
+    departure_date: str
+    observed_at: str
+    from_cache: bool
+    cache_age_seconds: Optional[int] = None
+    sellers: List[SellerOfferResponse]
+    notice: str
+    affiliate_notice: Optional[str] = None

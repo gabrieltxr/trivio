@@ -236,10 +236,11 @@ async def health_check() -> Dict[str, Any]:
 # 6. Roteadores da API v1 (REST & WebSockets)
 # ==============================================================================
 
-from app.api.routes import router as api_router
+from app.api.routes import go_router, router as api_router
 from app.api.websocket import router as ws_router
 
 app.include_router(api_router)
+app.include_router(go_router)
 app.include_router(ws_router)
 
 

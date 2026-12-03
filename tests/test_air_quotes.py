@@ -54,8 +54,12 @@ class FakeCollector:
 
     async def booking_links(self, *args, **kwargs):
         self.calls += 1
-        return {"booking_options": [{"links": [{"url": "https://cia.example/compra", "provider_type": "airline",
-                                                "specificity": "exact_flight"}]}]}
+        return {"booking_options": [{"links": [
+            {"provider_name": "Agência X", "provider_type": "third_party", "specificity": "exact_flight",
+             "price": {"amount": 480.0, "currency": "BRL", "status": "verified"}, "url": "https://ota.example/x"},
+            {"provider_name": "Cia", "provider_type": "airline", "specificity": "exact_flight",
+             "price": {"amount": 500.0, "currency": "BRL", "status": "verified"}, "url": "https://cia.example/compra"},
+        ]}]}
 
 
 class Clock:

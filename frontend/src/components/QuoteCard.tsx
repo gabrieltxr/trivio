@@ -16,10 +16,12 @@ import {
   ShieldAlert,
   Sparkles,
   Layers,
+  Store,
 } from "lucide-react";
 import { FareQuote, PriceThermometerData } from "@/types";
 import { formatDuration, formatTime } from "@/lib/format";
 import PriceSourceBadge from "@/components/PriceSourceBadge";
+import SellersPanel from "@/components/SellersPanel";
 
 type SortCriterion = "TRIVIO_SCORE" | "PRICE_ASC" | "DURATION_ASC";
 
@@ -66,6 +68,7 @@ export default memo(function QuoteCard({
   enterDelayMs = 0,
 }: QuoteCardProps) {
   const [showDetails, setShowDetails] = useState(false);
+  const [showSellers, setShowSellers] = useState(false);
 
   const isAir = quote.modal === "AIR";
   const isHybrid = quote.modal === "ROAD_AIR" || quote.modal === "HYBRID" || quote.route_metadata?.is_virtual_interline;
@@ -77,6 +80,8 @@ export default memo(function QuoteCard({
   const thermometer: PriceThermometerData | undefined = meta.price_thermometer;
   const isSimulated = meta.is_simulated === true;
   const bookingUrl = !isSimulated && typeof meta.booking_url === "string" ? meta.booking_url : null;
+  // Metabuscador: a lista de vendedores custa uma request paga, então só é pedida no clique.
+  const sellersUrl = !isSimulated && typeof meta.sellers_url === "string" ? meta.sellers_url : null;
 
   // Cor e badge do Trivio Score
   const getScoreBadge = (score?: number | null) => {
@@ -290,7 +295,7 @@ export default memo(function QuoteCard({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowDetails(!showDetails)}
@@ -301,7 +306,18 @@ export default memo(function QuoteCard({
                 {showDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
 
-              {bookingUrl ? (
+              {sellersUrl ? (
+                <button
+                  type="button"
+                  onClick={() => setShowSellers(!showSellers)}
+                  aria-expanded={showSellers}
+                  className="bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 active:scale-95 text-white font-bold px-4 py-2 rounded-xl text-xs sm:text-sm shadow-md shadow-orange-500/20 transition flex items-center gap-1.5"
+                >
+                  <Store className="w-3.5 h-3.5" />
+                  <span>{showSellers ? "Ocultar" : "Ver vendedores"}</span>
+                  {showSellers ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              ) : bookingUrl ? (
                 <a
                   href={bookingUrl}
                   target="_blank"
@@ -321,6 +337,9 @@ export default memo(function QuoteCard({
           </div>
 
         </div>
+
+        {/* Vendedores do voo (montado só ao abrir: a consulta é paga) */}
+        {sellersUrl && showSellers && <SellersPanel sellersUrl={sellersUrl} />}
 
         {/* Alertas Imediatos de Contratempos (Setbacks Críticos) */}
         {setbacks.length > 0 && (

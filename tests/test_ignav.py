@@ -12,6 +12,7 @@ from app.collectors.air.ignav import (
     IgnavClient,
     IgnavCollector,
     IgnavRequestError,
+    parse_booking_links,
     parse_ignav_one_way,
     raise_for_ignav_status,
 )
@@ -83,6 +84,8 @@ def test_booking_url_points_to_trivio_api_and_is_resolved_on_click(payload, monk
     url = _parse(payload)[0].route_metadata["booking_url"]
 
     assert url.startswith("https://api.trivio.test/api/v1/air/booking-link?")
+    sellers = _parse(payload)[0].route_metadata["sellers_url"]
+    assert sellers.startswith("https://api.trivio.test/api/v1/air/sellers?ignav_id=")
     assert "ignav_id=fixture" in url
     assert "carrier_code=AD" in url and "flight_number=6050" in url
 
@@ -244,8 +247,9 @@ async def test_booking_links_uses_only_ignav_id_then_falls_back_to_flight(monkey
 
     await IgnavClient(api_key="k", market="BR").booking_links("id123456", "CGH", "SDU", "2026-12-01", "AD", "6050")
 
-    assert fake.sent[0]["json"] == {"ignav_id": "id123456"}
+    assert fake.sent[0]["json"] == {"ignav_id": "id123456", "allow_third_party": True}
     assert fake.sent[1]["json"]["outbound_carrier_code"] == "AD"
+    assert fake.sent[1]["json"]["allow_third_party"] is True   # no modo manual o padrão é só companhias
     assert "ignav_id" not in fake.sent[1]["json"]
 
 
@@ -263,8 +267,8 @@ def test_prefers_airline_exact_flight_and_adds_scheme():
         {"provider_name": "Azul", "provider_type": "airline", "specificity": "search_results", "url": "https://azul.example/s"},
         {"provider_name": "Azul", "provider_type": "airline", "specificity": "exact_flight", "url": "voeazul.example/b/1"},
     ]}]}
-    assert pick_booking_url(response) == "https://voeazul.example/b/1"
+    assert pick_booking_url(parse_booking_links(response, "2026-12-03T12:00:00Z")) == "https://voeazul.example/b/1"
 
 
 def test_no_links_returns_none():
-    assert pick_booking_url({"booking_options": [{"links": []}]}) is None
+    assert pick_booking_url(parse_booking_links({"booking_options": [{"links": []}]}, "x")) is None

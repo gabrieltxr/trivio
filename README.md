@@ -21,13 +21,16 @@ O **Trivio** resolve essa assimetria através de um pipeline algorítmico avanç
 
 As fórmulas e os limiares de cada etapa estão em [`docs/algoritmos.md`](docs/algoritmos.md).
 
+> **Fase atual: pré-lançamento.** O protótipo roda localmente, com voos ao vivo e ônibus estimado.
+> O que está pronto e os próximos passos estão em [`docs/roteiro.md`](docs/roteiro.md).
+
 ---
 
 ## 🏗️ Arquitetura do Sistema
 
 ```mermaid
 flowchart TD
-    subgraph Frontend["Frontend (Next.js 14 App Router)"]
+    subgraph Frontend["Frontend (Next.js 16 App Router)"]
         UI["Interface White Clean
 (Tailwind CSS + Lucide)"]
         WSClient["useSearchWebSocket
@@ -39,7 +42,10 @@ flowchart TD
 (orquestra a busca)"]
         REST["REST API v1
 (autocomplete, hubs, catchment,
-aéreo, projeção rodoviária)"]
+aéreo, vendedores, projeção rodoviária)"]
+        Go["/go/{id}
+(saída para o vendedor,
+clique sem dados pessoais)"]
         Resolver["Entity Resolver
 (HUB:código, terminal ou nome)"]
     end
@@ -70,13 +76,16 @@ aéreo, projeção rodoviária)"]
 
     subgraph Storage["Banco (SQLite / PostgreSQL, SQLAlchemy 2.0)"]
         DB[("Hubs e terminais · séries ANTT/ANAC
-horários ANTT/GTFS · cache de consultas")]
+horários ANTT/GTFS · cache de consultas
+links de vendedores · cliques de saída")]
     end
 
     Importers["scripts/import_*.py
 (dados abertos ANTT, ANAC e GTFS)"] --> DB
     UI --> WSClient
     UI --> REST
+    UI -->|Ir para o site| Go
+    Go --> DB
     WSClient <-->|Streaming em tempo real| WS
     WS --> Resolver
     WS --> Road
@@ -108,8 +117,8 @@ A ClickBus (`app/collectors/road/clickbus.py`) continua no código, mas está de
 - **Conformidade de Coleta:** Protego (robots.txt pela spec do Google), agente identificado e respeito a `Crawl-delay` / `Retry-After`.
 - **Qualidade & Testes:** Pytest, Pytest-Asyncio.
 
-### Frontend (Node.js 20+ / Next.js 14)
-- **Arquitetura:** Next.js 14 (App Router, Server & Client Components).
+### Frontend (Node.js 20.9+ / Next.js 16)
+- **Arquitetura:** Next.js 16 (App Router, Turbopack) com React 19.
 - **Linguagem:** TypeScript com tipagem estrita de contratos de API e WebSockets.
 - **Estilização:** Tailwind CSS (tema corporativo *White Clean* com esquema oficial de cores da marca).
 - **Ícones & UI:** Lucide React.
@@ -185,7 +194,8 @@ cadastrado na conta para que as requests continuem. Sem ele, a API responde HTTP
 
 **Quantas requests cada busca gasta.** Uma consulta cobre um sentido, então a busca de ida e volta
 gasta **2 requests** (uma para a ida e uma para a volta). Uma busca só de ida gasta 1. Buscas
-repetidas na mesma janela de cache não gastam nada. O link de compra custa 1 request por clique.
+repetidas na mesma janela de cache não gastam nada. Abrir a lista de vendedores de um voo custa
+1 request, também guardada em cache.
 Com o teto padrão de 800 por mês, cabem cerca de 400 buscas de ida e volta novas.
 
 **Preço e taxas.** O Ignav devolve o total do bilhete, com taxas. A régua da ANAC mede só a tarifa,
@@ -193,9 +203,8 @@ então o Trivio separa uma taxa de embarque estimada (`DEFAULT_DOMESTIC_BOARDING
 R$ 40) para comparar. Os valores por aeroporto ficam em
 [`boarding_fees.py`](app/collectors/air/boarding_fees.py) e ainda não estão preenchidos.
 
-**Link de compra.** A busca não traz o link. Ele é resolvido só no clique, por
-`GET /api/v1/air/booking-link`, que custa uma request e fica em cache por 30 min. A companhia
-aérea é preferida quando oferece o voo exato.
+**Vendedores e link de compra.** A busca não traz links. Eles são consultados só quando o usuário
+abre a lista de vendedores do voo. Ver *Metabuscador: vendedores e saída para o site*.
 
 **Histórico.** Cotações ao vivo não são gravadas no histórico permanente (`FareQuote`) por padrão,
 porque os termos de uso do provedor ainda não foram conferidos. Isso é controlado por
@@ -215,6 +224,44 @@ o seu, e o teto global continua sendo o saldo do Ignav.
 
 **Virtual Interlining.** O voo do hub só é consultado depois que o trecho de ônibus até o hub
 trouxe resultado. Assim, não se paga por uma rota híbrida que não se forma.
+
+### Metabuscador: vendedores e saída para o site
+
+O Trivio não vende passagens. Cada card de voo tem o botão **"Ver vendedores"**, que lista quem
+vende aquele voo (a companhia e as agências), com preço, selo de preço ao vivo e o botão
+**"Ir para o site"**. A compra é feita no site do vendedor.
+
+- **`GET /api/v1/air/sellers`** consulta os *booking links* do Ignav com `allow_third_party: true`.
+  É chamado só quando o painel abre, não na busca. Custa 1 request, fica em cache por 30 min e
+  respeita o saldo, a coalescência e o mesmo limite por IP do link de compra.
+- **Ordem da lista:** preço confirmado primeiro, depois o menor preço, o voo exato antes da página
+  de busca do vendedor e a companhia antes das agências.
+- **A URL do vendedor nunca sai da API.** Cada link recebe um id aleatório (tabela `seller_links`,
+  válido por 24 h), e o navegador só vê `/go/{id}`.
+- **`GET /go/{id}`** registra o clique e redireciona (302) para a URL que veio do provedor. Não
+  aceita URL em nenhum parâmetro, então não serve de redirecionamento aberto. Id desconhecido
+  responde 404; link vencido, 410.
+- **Cliques sem dados pessoais (LGPD):** a tabela `outbound_clicks` guarda vendedor, rota, preço
+  exibido, rede de afiliado usada e horário. Não guarda IP, navegador nem cookie.
+- **Links de afiliado** ([`app/services/affiliates.py`](app/services/affiliates.py)): quando o
+  vendedor tem programa configurado, o `/go` sai pela rede de afiliados, e o clique fica atribuído
+  ao Trivio em vez do Google.
+  - **Awin:** o link é montado no formato documentado
+    (`awin1.com/cread.php?awinmid=…&awinaffid=…&clickref=…&ued=…`), por domínio do vendedor
+    (`AWIN_ADVERTISERS`).
+  - **Travelpayouts:** o link vem da
+    [API de links de parceiro](https://support.travelpayouts.com/hc/en-us/articles/25289759198226-API-for-Travelpayouts-partner-links)
+    (até 10 por request), só para os domínios de `TRAVELPAYOUTS_BRAND_DOMAINS`, e só é aceito se
+    apontar para `TRAVELPAYOUTS_LINK_DOMAINS`.
+  - O destino continua sendo a página do vendedor que veio do provedor, sem `gclid` e `utm_*`.
+    O id do `/go` vai como `clickref`/`sub_id`, para conciliar cliques e comissões.
+  - A comissão **não muda a ordem** dos vendedores. Os parceiros aparecem marcados, e o painel
+    avisa que o Trivio pode receber comissão. Se a rede falhar, fica o link original.
+  - Sem configuração, nada muda. Cada vendedor só entra depois de aprovado no programa dele.
+
+`GET /api/v1/air/booking-link` continua disponível e reaproveita a mesma consulta, preferindo a
+companhia aérea quando ela oferece o voo exato. O card de Hacker Fare ainda usa esse link direto,
+sem passar pelo `/go`, então esse clique não é registrado.
 
 ### Régua aérea (ANAC)
 
@@ -345,17 +392,19 @@ trivio/
 │   │   ├── catchment.py        # Identificação de aeroportos/rodoviárias vizinhas
 │   │   └── entity_resolver.py  # Códigos de hub (HUB:SAO), IATA/terminais e busca por nome
 │   ├── services/               # Orquestração do Pipeline de Dados
-│   │   ├── air_quotes.py       # Aéreo ao vivo: cache de consultas, orçamento e coalescência
+│   │   ├── air_quotes.py       # Aéreo ao vivo e vendedores: cache de consultas, orçamento e coalescência
+│   │   ├── outbound.py         # /go/{id}: resolve o link do vendedor e registra o clique
+│   │   ├── affiliates.py       # Links de afiliado (Awin e Travelpayouts) para a saída ao vendedor
 │   │   ├── road_quotes.py      # Ônibus estimado pela série da ANTT
 │   │   ├── gtfs_road_quotes.py # Ônibus a partir de horários e tarifas GTFS
 │   │   └── quote_pipeline.py   # Resolução canônica, transfer urbano, dedup e persistência
 │   ├── config.py               # Configurações centralizadas Pydantic Settings
 │   ├── database.py             # Sessões do SQLAlchemy 2.0 e migração leve de colunas
-│   └── models.py               # Hub, Terminal, FareQuote, RouteMonthlyFare, ProviderQuery, BusSchedule, GtfsRouteFare
-├── frontend/                   # Aplicação Web Next.js 14
+│   └── models.py               # Hub, Terminal, FareQuote, RouteMonthlyFare, ProviderQuery, BusSchedule, GtfsRouteFare, SellerLink, OutboundClick
+├── frontend/                   # Aplicação Web Next.js 16
 │   ├── src/
 │   │   ├── app/                # App Router (page.tsx, layout.tsx, globals.css)
-│   │   ├── components/         # SearchBar, LocationAutocomplete, QuoteCard, HackerFareCard, ...
+│   │   ├── components/         # SearchBar, LocationAutocomplete, QuoteCard, SellersPanel, HackerFareCard, ...
 │   │   ├── data/               # Cliente do autocomplete (localidades vêm só da API)
 │   │   ├── hooks/              # useSearchWebSocket (streaming reativo)
 │   │   └── types/              # Interfaces TypeScript unificadas
@@ -370,11 +419,13 @@ trivio/
 │   ├── report_hub_coverage.py  # Cobertura de dados rodoviários até os hubs
 │   └── test_collector.py       # A busca do site no terminal (mesmo /ws/search, sem gastar Ignav por padrão)
 ├── tests/                      # Suíte completa de testes automatizados
-│   └── fixtures/               # Resposta real do Ignav, com identificadores fictícios
+│   └── fixtures/               # Respostas reais do Ignav (busca e vendedores), com identificadores fictícios
 ├── .env.example                # Template de configuração de variáveis de ambiente
 ├── .gitignore                  # Regras de exclusão para Git
 ├── docs/
+│   ├── roteiro.md              # Fase atual, o que está pronto e os próximos passos
 │   ├── algoritmos.md           # TTL do cache, Trivio Score, interlining e formato do route_metadata
+│   ├── fontes-rodoviarias.md   # Avaliação técnica das fontes de preço de ônibus
 │   └── historico/              # Roteiro inicial do projeto (arquivado)
 └── requirements.txt            # Dependências Python
 ```
@@ -385,7 +436,7 @@ trivio/
 
 ### Pré-requisitos
 - **Python 3.11+** (recomendado Python 3.13)
-- **Node.js 18+** (recomendado Node.js 20+)
+- **Node.js 20.9+** (exigido pelo Next.js 16)
 - **Git**
 
 ---
@@ -425,7 +476,10 @@ trivio/
    - `AIR_LIVE_CACHE_MAX_SECONDS` — validade máxima do cache de consultas aéreas (padrão 7200).
    - `AIR_PERSIST_LIVE_QUOTES` — `false` por padrão: cotações ao vivo não entram no histórico permanente.
    - `DEFAULT_DOMESTIC_BOARDING_FEE_BRL` — taxa de embarque estimada para separar tarifa e taxa (padrão 40).
-   - `PUBLIC_API_BASE_URL` — endereço público da API, usado nos links de compra (padrão `http://localhost:8000`).
+   - `PUBLIC_API_BASE_URL` — endereço público da API, usado nos links de compra e nos links `/go/{id}` dos vendedores (padrão `http://localhost:8000`).
+   - `AWIN_PUBLISHER_ID` / `AWIN_ADVERTISERS` e `TRAVELPAYOUTS_TOKEN` / `TRAVELPAYOUTS_MARKER` /
+     `TRAVELPAYOUTS_TRS` / `TRAVELPAYOUTS_BRAND_DOMAINS` — links de afiliado na saída para o vendedor.
+     Vazios, a saída usa o link do provedor. Ver *Metabuscador*.
    - `BOT_INFO_URL` / `BOT_CONTACT_EMAIL` — identificam o robô do Trivio no `User-Agent`
      e dão aos sites um canal de contato. Veja *Política de Coleta de Dados* acima.
    - `DATABASE_URL` — troque para PostgreSQL em produção.
@@ -433,8 +487,8 @@ trivio/
      `CORS_ORIGINS`. O frontend local (`localhost:3000`) só é aceito em `development`. A mesma lista
      vale para o WebSocket de busca.
    - `DEBUG` — `false` por padrão. Ligado, um erro não tratado devolve o traceback ao cliente.
-   - `SEARCH_RATE_LIMIT_PER_HOUR` / `BOOKING_LINK_RATE_LIMIT_PER_HOUR` — buscas e links de compra por
-     IP por hora (padrão 30; `0` desliga). Atrás de proxy, rode o uvicorn com `--proxy-headers`.
+   - `SEARCH_RATE_LIMIT_PER_HOUR` / `BOOKING_LINK_RATE_LIMIT_PER_HOUR` — buscas e consultas de link de
+     compra ou de vendedores por IP por hora (padrão 30; `0` desliga). Atrás de proxy, rode o uvicorn com `--proxy-headers`.
    - `SEARCH_MAX_DAYS_AHEAD` — até quantos dias à frente a data de ida é aceita (padrão 365).
 
    O `.env.example` traz todas as variáveis com os valores padrão.

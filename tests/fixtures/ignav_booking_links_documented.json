@@ -1,0 +1,52 @@
+{
+  "_note": "Montada a partir do schema documentado (ignav.com/docs/booking-links e /api/openapi.json, conferidos em 03/12/2026). NÃO é resposta real: cobre casos de borda (agências, sem preço, URLs inválidas). A captura real está em ignav_booking_links_cgh_sdu.json. Domínios .example são fictícios.",
+  "itinerary": {
+    "price": {"amount": 612.9, "currency": "BRL", "status": "verified"},
+    "outbound": {
+      "carrier": "Azul",
+      "duration_minutes": 60,
+      "segments": [
+        {
+          "marketing_carrier_code": "AD", "flight_number": "6050", "operating_carrier_name": "Azul",
+          "departure_airport": "CGH", "departure_time_local": "2026-12-01T08:00:00", "departure_timezone": "America/Sao_Paulo",
+          "departure_time_utc": "2026-12-01T11:00:00Z", "arrival_airport": "SDU", "arrival_time_local": "2026-12-01T09:00:00",
+          "arrival_timezone": "America/Sao_Paulo", "arrival_time_utc": "2026-12-01T12:00:00Z", "duration_minutes": 60,
+          "aircraft": "Embraer E195-E2"
+        }
+      ]
+    },
+    "inbound": null,
+    "cabin_class": "economy",
+    "bags": null,
+    "baggage_pricing": null,
+    "has_mixed_carriers": false
+  },
+  "booking_options": [
+    {
+      "legs": ["outbound"],
+      "links": [
+        {"provider_name": "Azul", "provider_type": "airline", "specificity": "exact_flight", "fare_name": "Azul",
+         "price": {"amount": 612.9, "currency": "BRL", "status": "verified"}, "baggage_pricing": null,
+         "url": "voeazul.example/booking/AD6050"},
+        {"provider_name": "Agência Alfa", "provider_type": "third_party", "specificity": "exact_flight", "fare_name": null,
+         "price": {"amount": 598.4, "currency": "BRL", "status": "verified"}, "baggage_pricing": null,
+         "url": "https://alfa.example/voos/AD6050"},
+        {"provider_name": "Agência Beta", "provider_type": "third_party", "specificity": "search_results",
+         "price": {"amount": 579.0, "currency": "BRL", "status": "unverified"},
+         "url": "https://beta.example/busca?de=CGH&para=SDU"},
+        {"provider_name": "Agência Gama", "provider_type": "third_party", "specificity": "search_results",
+         "price": {"amount": 598.4, "currency": "BRL", "status": "verified"},
+         "url": "https://gama.example/busca"},
+        {"provider_name": "Azul", "provider_type": "airline", "specificity": "exact_flight", "fare_name": "Mais Azul",
+         "price": null, "url": "https://voeazul.example/booking/AD6050?fare=mais"},
+        {"provider_name": "Agência Zero", "provider_type": "third_party", "specificity": "exact_flight",
+         "price": {"amount": 0, "currency": "BRL", "status": "unverified"}, "url": "https://zero.example/x"},
+        {"provider_name": "Script", "provider_type": "third_party", "url": "javascript:alert(1)"},
+        {"provider_name": "Sem URL", "provider_type": "third_party", "url": ""},
+        {"provider_name": "Agência Alfa", "provider_type": "third_party", "specificity": "exact_flight", "fare_name": null,
+         "price": {"amount": 598.4, "currency": "BRL", "status": "verified"},
+         "url": "https://alfa.example/voos/AD6050"}
+      ]
+    }
+  ]
+}

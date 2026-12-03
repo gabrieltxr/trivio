@@ -238,6 +238,56 @@ class ProviderQuery(Base):
         )
 
 
+class SellerLink(Base):
+    """Link de um vendedor (companhia ou agência) devolvido pelo provedor, registrado para o `/go`.
+
+    A rota de saída só redireciona para URLs que estão aqui, gravadas a partir da resposta
+    do provedor: o navegador recebe apenas o `id` opaco, nunca a URL, então o `/go` não
+    vira redirecionador aberto. O link expira em `expires_at` (o preço envelhece).
+    """
+    __tablename__ = "seller_links"
+
+    id = Column(String(32), primary_key=True)                     # token aleatório, URL-safe
+    provider = Column(String(50), nullable=False)                 # quem devolveu o link ('ignav')
+    seller_name = Column(String(120), nullable=False)
+    seller_type = Column(String(20), nullable=False)              # 'airline', 'agency', 'other'
+    origin = Column(String(10))
+    destination = Column(String(10))
+    travel_date = Column(String(10))
+    price = Column(Float)                                         # preço exibido ao usuário
+    currency = Column(String(3))
+    price_status = Column(String(20))
+    url = Column(String(2048), nullable=False)
+    # Link de afiliado (Awin/Travelpayouts) para o mesmo destino, quando o vendedor tem
+    # programa configurado; o `/go` prefere este. Montado pelo Trivio ou devolvido pela API
+    # da rede, sempre validado (app/services/affiliates.py).
+    affiliate_url = Column(String(2048))
+    affiliate_network = Column(String(20))                        # 'awin', 'travelpayouts' ou nulo
+    created_at = Column(DateTime, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
+class OutboundClick(Base):
+    """Um clique em "Ir para o site" do vendedor.
+
+    LGPD: sem dados pessoais. Nada de IP, user agent, cookie ou identificador do usuário;
+    só o vendedor, a rota, o preço que estava na tela e o horário.
+    """
+    __tablename__ = "outbound_clicks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    link_id = Column(String(32), ForeignKey("seller_links.id", ondelete="SET NULL"), index=True)
+    seller_name = Column(String(120), nullable=False)
+    seller_type = Column(String(20), nullable=False)
+    origin = Column(String(10))
+    destination = Column(String(10))
+    travel_date = Column(String(10))
+    displayed_price = Column(Float)
+    currency = Column(String(3))
+    affiliate_network = Column(String(20))                        # rede usada na saída, se houve
+    clicked_at = Column(DateTime, nullable=False, index=True)
+
+
 class BusSchedule(Base):
     """Horário de partida de uma linha interestadual de ônibus (ANTT, dados abertos, CC-BY).
 

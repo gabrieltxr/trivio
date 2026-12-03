@@ -1,0 +1,52 @@
+{
+  "_note": "Resposta real de POST /api/fares/booking-links (allow_third_party=true), CGH->SDU 17/12/2026, voo G3 1020, capturada em 2026-12-03T14:47:31+00:00. gclid trocado por valor fictício; sem ignav_id.",
+  "itinerary": {
+    "price": {
+      "amount": 978.0,
+      "currency": "BRL",
+      "status": "verified"
+    },
+    "outbound": {
+      "carrier": "Gol",
+      "duration_minutes": 60,
+      "segments": [
+        {
+          "marketing_carrier_code": "G3",
+          "flight_number": "1020",
+          "operating_carrier_name": "Gol",
+          "departure_airport": "CGH",
+          "departure_time_local": "2026-12-17T13:15:00",
+          "departure_timezone": "America/Sao_Paulo",
+          "departure_time_utc": "2026-12-17T16:15:00Z",
+          "arrival_airport": "SDU",
+          "arrival_time_local": "2026-12-17T14:15:00",
+          "arrival_timezone": "America/Sao_Paulo",
+          "arrival_time_utc": "2026-12-17T17:15:00Z",
+          "duration_minutes": 60,
+          "aircraft": "Boeing 737"
+        }
+      ]
+    },
+    "cabin_class": "economy",
+    "has_mixed_carriers": false
+  },
+  "booking_options": [
+    {
+      "legs": [
+        "outbound"
+      ],
+      "links": [
+        {
+          "provider_name": "Gol",
+          "provider_type": "airline",
+          "price": {
+            "amount": 978.0,
+            "currency": "BRL",
+            "status": "verified"
+          },
+          "url": "https://b2c.voegol.com.br/compra/busca-parceiros?pv=BR&tipo=DF&de=CGH&para=SDU&ida=17-12-2026&ADT=1&CHD=0&INF=0&tarifaSelecionada=&vooSelecionado1=G31020%7C97784BRL&utm_source=google&utm_medium=google-flightsearch&utm_campaign=national&gclid=REDACTED_FIXTURE&gclsrc=gf"
+        }
+      ]
+    }
+  ]
+}
