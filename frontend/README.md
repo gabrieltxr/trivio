@@ -1,6 +1,6 @@
 # Trivio — Frontend
 
-Interface web do Trivio em Next.js 14 (App Router), TypeScript e Tailwind CSS. A visão geral do
+Interface web do Trivio em Next.js 16 (App Router), TypeScript e Tailwind CSS. A visão geral do
 projeto, o backend e as fontes de dados estão no [README principal](../README.md).
 
 ## Rodar localmente
