@@ -391,3 +391,92 @@ def test_live_quotes_stay_out_of_permanent_history_by_default(monkeypatch):
 
     monkeypatch.setattr(settings, "AIR_PERSIST_LIVE_QUOTES", True)
     assert is_persistable_quote(_quote())
+
+
+# ==============================================================================
+# Tetos globais e limite de requests ao vivo por cliente
+# ==============================================================================
+
+from app.api.rate_limit import RateLimiter, current_client
+
+
+def _capped(session_factory, collector, clock=None, daily=0, monthly=0, per_client=0):
+    return AirQuoteService(collector=collector, session_factory=session_factory,
+                           requests_remaining=1000, remaining_as_of=SNAPSHOT_AS_OF, safety_margin=0,
+                           now=clock or Clock(), daily_cap=daily, monthly_cap=monthly,
+                           client_limiter=RateLimiter(lambda: per_client))
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_blocks_live_requests_but_not_cache(session_factory):
+    clock = Clock(datetime(2026, 11, 7, 12, 0))
+    collector = FakeCollector()
+    service = _capped(session_factory, collector, clock=clock, daily=2)
+
+    await service.get_quotes("CGH", "SDU", "2026-12-01")
+    await service.get_quotes("CGH", "SDU", "2026-12-02")
+    with pytest.raises(AirProviderUnavailableError) as info:
+        await service.get_quotes("CGH", "SDU", "2026-12-03")
+    assert info.value.reason == "daily_cap"
+    assert collector.calls == 2
+    assert len(await service.get_quotes("CGH", "SDU", "2026-12-01")) == 1   # cache continua valendo
+
+    clock.now = datetime(2026, 11, 8, 12, 1)   # 24 horas depois, a janela andou
+    await service.get_quotes("CGH", "SDU", "2026-12-03")
+    assert collector.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_monthly_cap_renews_on_month_change(session_factory):
+    clock = Clock(datetime(2026, 11, 30, 23, 0))
+    service = _capped(session_factory, FakeCollector(), clock=clock, monthly=1)
+
+    await service.get_quotes("CGH", "SDU", "2026-12-20")
+    with pytest.raises(AirProviderUnavailableError) as info:
+        await service.get_quotes("CGH", "SDU", "2026-12-21")
+    assert info.value.reason == "monthly_cap"
+
+    clock.now = datetime(2026, 12, 1, 0, 5)
+    await service.get_quotes("CGH", "SDU", "2026-12-21")
+    usage = service.usage()
+    assert usage["requests_this_month"] == 1 and usage["monthly_cap"] == 1
+
+
+@pytest.mark.asyncio
+async def test_live_requests_are_limited_per_client_and_cache_is_free(session_factory):
+    collector = FakeCollector()
+    service = _capped(session_factory, collector, per_client=1)
+
+    token = current_client.set("200.1.1.1")
+    try:
+        await service.get_quotes("CGH", "SDU", "2026-12-01")
+        await service.get_quotes("CGH", "SDU", "2026-12-01")   # cache: não conta
+        with pytest.raises(AirProviderUnavailableError) as info:
+            await service.get_quotes("CGH", "SDU", "2026-12-02")
+        assert info.value.reason == "client_rate_limited"
+    finally:
+        current_client.reset(token)
+
+    token = current_client.set("200.2.2.2")   # outro cliente tem a própria cota
+    try:
+        await service.get_quotes("CGH", "SDU", "2026-12-02")
+    finally:
+        current_client.reset(token)
+    assert collector.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_caps_are_checked_before_spending_the_client_quota(session_factory):
+    """Consulta barrada pelo teto global não consome a cota do cliente."""
+    limiter_calls = []
+    service = _capped(session_factory, FakeCollector(), daily=1, per_client=5)
+    service.client_limiter = type("Spy", (), {"allow": lambda self, key: limiter_calls.append(key) or True})()
+
+    token = current_client.set("200.1.1.1")
+    try:
+        await service.get_quotes("CGH", "SDU", "2026-12-01")
+        with pytest.raises(AirProviderUnavailableError):
+            await service.get_quotes("CGH", "SDU", "2026-12-02")
+    finally:
+        current_client.reset(token)
+    assert limiter_calls == ["200.1.1.1"]

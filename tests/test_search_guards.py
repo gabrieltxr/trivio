@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.main import app
-from app.api.rate_limit import RateLimiter
+from app.api.rate_limit import RateLimiter, client_key
 from app.config import settings
 
 SP_RJ = {"origin": "HUB:SAO", "destination": "HUB:RIO"}
@@ -127,3 +127,69 @@ def test_local_frontend_origin_only_in_development():
     prod = Settings(_env_file=None, ENVIRONMENT="production", CORS_ORIGINS=["https://trivio.com.br"])
     assert "http://localhost:3000" in dev.allowed_origins()
     assert prod.allowed_origins() == ["https://trivio.com.br"]
+
+
+# ==============================================================================
+# Produção: Origin obrigatório e IP real atrás do proxy
+# ==============================================================================
+
+def test_production_websocket_requires_origin(client, monkeypatch):
+    """Sem Origin, um script abriria buscas pagas sem passar pelo frontend."""
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://trivio.com.br"])
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect("/ws/search") as ws:
+            ws.receive_json()
+    assert exc.value.code == 1008
+
+
+@patch("app.services.air_quotes.AirQuoteService.get_quotes")
+def test_production_websocket_accepts_frontend_origin(mock_air, client, monkeypatch):
+    mock_air.return_value = []
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://trivio.com.br"])
+    events = _search(client, {**SP_RJ, "date": "2026-12-20"}, headers={"origin": "https://trivio.com.br"})
+    assert events[-1]["event"] == "SEARCH_COMPLETED"
+
+
+class _Conn:
+    def __init__(self, host, forwarded=None):
+        from starlette.datastructures import Headers
+        self.client = type("Client", (), {"host": host})()
+        self.headers = Headers({"x-forwarded-for": forwarded} if forwarded else {})
+
+
+def test_client_key_uses_connection_ip_without_trusted_proxy(monkeypatch):
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 0)
+    assert client_key(_Conn("10.0.0.1", "1.2.3.4")) == "10.0.0.1"   # cabeçalho ignorado
+
+
+def test_client_key_takes_the_address_appended_by_the_trusted_proxy(monkeypatch):
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 1)
+    assert client_key(_Conn("10.0.0.1", "200.1.1.1")) == "200.1.1.1"
+    # Itens à esquerda vêm do cliente: forjar o cabeçalho não muda o IP contado
+    assert client_key(_Conn("10.0.0.1", "9.9.9.9, 8.8.8.8, 200.1.1.1")) == "200.1.1.1"
+    # Sem o cabeçalho (acesso direto, sem passar pelo proxy), vale o IP da conexão
+    assert client_key(_Conn("10.0.0.1")) == "10.0.0.1"
+
+
+def test_client_key_with_two_trusted_proxies(monkeypatch):
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 2)
+    assert client_key(_Conn("10.0.0.1", "9.9.9.9, 200.1.1.1, 172.16.0.5")) == "200.1.1.1"
+
+
+@patch("app.services.air_quotes.AirQuoteService.get_booking_url")
+def test_users_behind_the_proxy_get_separate_limits(mock_link, client, monkeypatch):
+    """Atrás do proxy, sem TRUSTED_PROXY_HOPS todos dividiriam o limite do IP do proxy."""
+    mock_link.return_value = "https://companhia.example/compra"
+    monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 1)
+    monkeypatch.setattr(settings, "BOOKING_LINK_RATE_LIMIT_PER_HOUR", 1)
+    url = "/api/v1/air/booking-link?ignav_id=abcdefgh12&origin=CGH&destination=SDU&departure_date=2026-12-20"
+
+    def get(ip):
+        return client.get(url, headers={"x-forwarded-for": ip}, follow_redirects=False).status_code
+
+    assert get("200.1.1.1") == 302
+    assert get("200.2.2.2") == 302
+    assert get("200.1.1.1") == 429
+    assert get("6.6.6.6, 200.1.1.1") == 429   # forjar um IP à esquerda não escapa do limite

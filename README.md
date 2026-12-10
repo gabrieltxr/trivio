@@ -217,10 +217,21 @@ oficial é o do painel do Ignav, e vale atualizar `AIR_REQUESTS_REMAINING` ao co
 **Proteção do saldo.** Nenhuma entrada inválida vira request paga: a busca recusa data de ida no
 passado ou além de `SEARCH_MAX_DAYS_AHEAD`, volta antes da ida e valor da hora ou raio fora da faixa
 (`SEARCH_ERROR` com `reason: "invalid_params"`). Cada IP tem um limite de buscas e de links de compra
-por hora (`reason: "rate_limited"` na busca, HTTP 429 no link). O WebSocket só aceita conexões vindas
-das origens de `CORS_ORIGINS`, para que outro site não dispare buscas pelo navegador de quem o visita;
-clientes sem `Origin`, como a CLI, passam. O limite é por processo: com várias instâncias, cada uma conta
-o seu, e o teto global continua sendo o saldo do Ignav.
+por hora (`reason: "rate_limited"` na busca, HTTP 429 no link) e um limite de requests ao vivo do Ignav
+por hora (`AIR_LIVE_REQUESTS_PER_CLIENT_PER_HOUR`), que soma busca, conexões, vendedores e link, porque
+uma busca com conexões gasta várias requests (`reason: "client_rate_limited"`). Acima de tudo isso há
+tetos globais contados no banco, que valem entre reinícios: `AIR_DAILY_REQUEST_CAP` nas últimas 24 horas
+e `AIR_MONTHLY_REQUEST_CAP` no mês (`reason: "daily_cap"` / `"monthly_cap"`).
+
+O WebSocket só aceita conexões vindas das origens de `CORS_ORIGINS`, para que outro site não dispare
+buscas pelo navegador de quem o visita. Em desenvolvimento, clientes sem `Origin`, como a CLI, passam;
+com `ENVIRONMENT=production`, o `Origin` é obrigatório.
+
+**Em produção:** atrás do proxy da plataforma de hospedagem, defina `TRUSTED_PROXY_HOPS=1`; sem isso,
+todos os usuários chegam com o IP do proxy e dividem o mesmo limite. Não use
+`--forwarded-allow-ips="*"` no uvicorn, que aceitaria um `X-Forwarded-For` forjado pelo cliente. Os
+limites por IP ficam em memória: rode **uma única instância com um único worker** (com mais, cada uma
+conta o seu, e reiniciar zera a contagem; os tetos globais continuam valendo).
 
 **Virtual Interlining.** O voo do hub só é consultado depois que o trecho de ônibus até o hub
 trouxe resultado. Assim, não se paga por uma rota híbrida que não se forma.

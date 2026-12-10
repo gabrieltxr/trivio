@@ -37,7 +37,7 @@ from app.services.air_quotes import AirProviderUnavailableError, get_air_quote_s
 from app.collectors.air.ignav import IgnavBillingError
 from app.collectors.base import StandardizedQuote
 from app.analyzers.road_reference import build_road_references
-from app.api.rate_limit import client_key, search_limiter
+from app.api.rate_limit import client_key, current_client, search_limiter
 from app.collectors.road.clickbus import ClickBusCollector, CLICKBUS_SLUG_MAP
 from app.config import settings
 from app.database import SessionLocal
@@ -575,8 +575,11 @@ async def orchestrate_search(
     # Conexão ônibus + avião só quando o usuário pede (cada hub custa uma request do Ignav)
     enable_interlining = str(params.get("enable_virtual_interlining", False)).strip().lower() in ("true", "1", "yes")
 
-    # Cada busca pode gastar requests pagas do Ignav: limite por cliente
-    if not search_limiter.allow(client_key(websocket.client)):
+    # Cada busca pode gastar requests pagas do Ignav: limite por cliente. O cliente fica no
+    # contexto desta tarefa para o AirQuoteService contar as requests ao vivo dele.
+    client = client_key(websocket)
+    current_client.set(client)
+    if not search_limiter.allow(client):
         await _send_search_error(
             websocket, session_id,
             "Limite de buscas por hora atingido. Tente de novo mais tarde.", "rate_limited",
@@ -953,9 +956,15 @@ async def _run_search(
 async def websocket_search_endpoint(websocket: WebSocket):
     """Endpoint WebSocket para orquestração concorrente e streaming de passagens."""
     # CORS não vale para WebSocket: sem esta checagem, qualquer site poderia abrir buscas
-    # (e gastar o Ignav) pelo navegador de quem o visita. Clientes sem Origin (CLI, testes) passam.
+    # (e gastar o Ignav) pelo navegador de quem o visita. Em desenvolvimento, clientes sem
+    # Origin (CLI, testes) passam; em produção o Origin é obrigatório, para um script não abrir
+    # buscas sem passar pelo frontend.
     origin_header = websocket.headers.get("origin")
-    if origin_header and origin_header not in settings.allowed_origins():
+    if origin_header is None and settings.ENVIRONMENT == "production":
+        logger.warning("WebSocket recusado: conexão sem Origin em produção.")
+        await websocket.close(code=1008)
+        return
+    if origin_header is not None and origin_header not in settings.allowed_origins():
         logger.warning(f"WebSocket recusado para a origem {origin_header!r}.")
         await websocket.close(code=1008)
         return

@@ -55,11 +55,11 @@ def _frozen_search_today_and_fresh_limits(monkeypatch):
     from app.api import rate_limit, websocket
 
     monkeypatch.setattr(websocket, "_today", lambda: FROZEN_TODAY)
-    rate_limit.search_limiter.reset()
-    rate_limit.booking_link_limiter.reset()
+    for limiter in (rate_limit.search_limiter, rate_limit.booking_link_limiter, rate_limit.air_live_limiter):
+        limiter.reset()
     yield
-    rate_limit.search_limiter.reset()
-    rate_limit.booking_link_limiter.reset()
+    for limiter in (rate_limit.search_limiter, rate_limit.booking_link_limiter, rate_limit.air_live_limiter):
+        limiter.reset()
 
 
 class AnttSeries:

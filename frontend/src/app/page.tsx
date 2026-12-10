@@ -71,6 +71,11 @@ function providerNoticeText(notice: ProviderNotice): string {
       return `${NAMES[notice.provider] ?? "Esta fonte"} recusou o acesso automatizado, então os resultados dela não aparecem nesta busca.`;
     case "budget_exhausted":
       return `O saldo de consultas aéreas do provedor chegou ao limite de segurança, então os voos ao vivo não foram consultados. Os resultados abaixo não incluem voos.`;
+    case "daily_cap":
+    case "monthly_cap":
+      return `O Trivio atingiu o limite de consultas aéreas ao vivo ${notice.reason === "daily_cap" ? "do dia" : "do mês"}, então os voos ao vivo não foram consultados. Os resultados abaixo não incluem voos. Buscas já feitas recentemente continuam disponíveis.`;
+    case "client_rate_limited":
+      return `Você atingiu o limite de consultas aéreas ao vivo por hora, então os voos não foram consultados nesta busca. Tente de novo mais tarde.`;
     case "billing_required":
       return `A conta do provedor aéreo não tem crédito ou forma de pagamento ativa, então os voos ao vivo não foram consultados. Os resultados abaixo não incluem voos aéreos. Regularize a cobrança no painel do provedor.`;
     case "no_airport":

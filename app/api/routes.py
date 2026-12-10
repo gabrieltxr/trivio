@@ -30,7 +30,7 @@ from app.api.schemas import (
     TerminalBase,
 )
 from app.analyzers.road_fare_projection import project_route_fare
-from app.api.rate_limit import booking_link_limiter, client_key
+from app.api.rate_limit import booking_link_limiter, client_key, current_client
 from app.collectors.base import CollectorError
 from app.database import get_db
 from app.geo.catchment import CatchmentFinder
@@ -465,7 +465,7 @@ async def air_booking_link(
             ignav_id, origin, destination, departure_date, carrier_code or None, flight_number or None,
         )
     except AirProviderUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+        raise _air_unavailable(exc)
     except CollectorError as exc:
         logger.warning(f"Falha ao obter link de compra ({type(exc).__name__}: {exc})")
         raise HTTPException(
@@ -486,8 +486,18 @@ SELLERS_NOTICE = (
 )
 
 
+def _air_unavailable(exc: AirProviderUnavailableError) -> HTTPException:
+    """Aéreo ao vivo não consultado: 429 quando é o limite do cliente, 503 nos demais casos."""
+    if exc.reason == "client_rate_limited":
+        return HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
 def _check_booking_link_limit(request: Request) -> None:
-    if not booking_link_limiter.allow(client_key(request.client)):
+    """Limite por cliente da rota; também deixa o cliente no contexto para o limite de requests ao vivo."""
+    client = client_key(request)
+    current_client.set(client)
+    if not booking_link_limiter.allow(client):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Limite de consultas de compra por hora atingido. Tente de novo mais tarde.",
@@ -519,7 +529,7 @@ async def air_sellers(
             ignav_id, origin, destination, departure_date, carrier_code or None, flight_number or None,
         )
     except AirProviderUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+        raise _air_unavailable(exc)
     except CollectorError as exc:
         logger.warning(f"Falha ao obter vendedores ({type(exc).__name__}: {exc})")
         raise HTTPException(
