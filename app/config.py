@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     # do Ignav). 0 desliga. Atrás de proxy, rode o uvicorn com --proxy-headers para o IP real.
     SEARCH_RATE_LIMIT_PER_HOUR: int = 30
     BOOKING_LINK_RATE_LIMIT_PER_HOUR: int = 30
+    # Requests ao vivo do Ignav por IP por hora, somando busca, conexões, vendedores e link de
+    # compra (uma busca com conexões ônibus + avião gasta várias). 0 desliga.
+    AIR_LIVE_REQUESTS_PER_CLIENT_PER_HOUR: int = 40
+    # Quantos proxies confiáveis ficam na frente da API (o da plataforma de hospedagem = 1).
+    # Com N > 0, o IP do cliente é o N-ésimo item do fim do X-Forwarded-For, o que o proxy
+    # da plataforma acrescentou; o resto do cabeçalho vem do cliente e pode ser forjado.
+    # 0 = usa o IP da conexão (desenvolvimento local, sem proxy).
+    TRUSTED_PROXY_HOPS: int = 0
     # Busca aceita ida de hoje até este número de dias à frente.
     SEARCH_MAX_DAYS_AHEAD: int = 365
 
@@ -70,6 +78,10 @@ class Settings(BaseSettings):
     AIR_REQUESTS_REMAINING: int = 980
     AIR_REQUESTS_REMAINING_AS_OF: str = "2026-11-10T23:54:36"   # UTC, momento da leitura
     AIR_REQUESTS_SAFETY_MARGIN: int = 20
+    # Tetos globais de requests cobradas, contados no banco (valem entre reinícios e
+    # instâncias): nas últimas 24 horas e no mês corrente (UTC). 0 desliga cada um.
+    AIR_DAILY_REQUEST_CAP: int = 200
+    AIR_MONTHLY_REQUEST_CAP: int = 3000
     # Teto de validade do cache de consultas aéreas, acima das faixas por data de viagem.
     AIR_LIVE_CACHE_MAX_SECONDS: int = 7200
     # Grava as cotações ao vivo no histórico permanente (FareQuote). Desligado até

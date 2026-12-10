@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.api.rate_limit import RateLimiter, air_live_limiter, current_client
 from app.cache.ttl_policy import calculate_ttl
 from app.collectors.air.ignav import (
     IgnavCollector,
@@ -82,7 +83,9 @@ class AirProviderUnavailableError(CollectorError):
 
     def __init__(self, reason: str, message: str):
         super().__init__(message)
-        self.reason = reason   # 'not_configured', 'disabled', 'budget_exhausted'
+        # 'not_configured', 'disabled', 'budget_exhausted', 'daily_cap', 'monthly_cap',
+        # 'client_rate_limited'
+        self.reason = reason
 
 
 def _utcnow() -> datetime:
@@ -147,6 +150,9 @@ class AirQuoteService:
         cache_max_seconds: Optional[int] = None,
         now: Callable[[], datetime] = _utcnow,
         affiliate_linker: Optional[AffiliateLinker] = None,
+        daily_cap: Optional[int] = None,
+        monthly_cap: Optional[int] = None,
+        client_limiter: Optional[RateLimiter] = None,
     ):
         self.collector = collector or IgnavCollector()
         self.affiliate_linker = affiliate_linker or get_affiliate_linker()
@@ -164,17 +170,29 @@ class AirQuoteService:
         self.cache_max_seconds = (
             settings.AIR_LIVE_CACHE_MAX_SECONDS if cache_max_seconds is None else cache_max_seconds
         )
+        self.daily_cap = settings.AIR_DAILY_REQUEST_CAP if daily_cap is None else daily_cap
+        self.monthly_cap = settings.AIR_MONTHLY_REQUEST_CAP if monthly_cap is None else monthly_cap
+        self.client_limiter = client_limiter or air_live_limiter
         self._now = now
 
     # ------------------------------------------------------------------ saldo
 
-    def requests_used_since_snapshot(self, session: Session) -> int:
-        """Requests cobradas desde a leitura do saldo no painel do Ignav."""
+    def _billed_since(self, session: Session, moment: datetime) -> int:
         stmt = select(func.coalesce(func.sum(ProviderQuery.billed), 0)).where(
             ProviderQuery.provider == self.provider_name,
-            ProviderQuery.requested_at >= self.remaining_as_of,
+            ProviderQuery.requested_at >= moment,
         )
         return int(session.execute(stmt).scalar() or 0)
+
+    def requests_used_since_snapshot(self, session: Session) -> int:
+        """Requests cobradas desde a leitura do saldo no painel do Ignav."""
+        return self._billed_since(session, self.remaining_as_of)
+
+    def _day_start(self) -> datetime:
+        return self._now() - timedelta(hours=24)
+
+    def _month_start(self) -> datetime:
+        return self._now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
     def requests_left(self, session: Session) -> int:
         return self.requests_remaining - self.requests_used_since_snapshot(session)
@@ -196,11 +214,32 @@ class AirQuoteService:
                 f"Saldo de requests do Ignav na margem de segurança ({left} restantes; "
                 f"margem {self.safety_margin}). Confira o painel e atualize AIR_REQUESTS_REMAINING.",
             )
+        # Tetos globais, contados no banco: valem entre reinícios e entre instâncias. Consultas
+        # distintas em paralelo podem passar juntas do teto por poucas requests.
+        if self.daily_cap > 0 and self._billed_since(session, self._day_start()) >= self.daily_cap:
+            raise AirProviderUnavailableError(
+                "daily_cap",
+                f"Teto de {self.daily_cap} requests do Ignav nas últimas 24 horas atingido (AIR_DAILY_REQUEST_CAP).",
+            )
+        if self.monthly_cap > 0 and self._billed_since(session, self._month_start()) >= self.monthly_cap:
+            raise AirProviderUnavailableError(
+                "monthly_cap",
+                f"Teto de {self.monthly_cap} requests do Ignav no mês atingido (AIR_MONTHLY_REQUEST_CAP).",
+            )
+        # Por último, para não gastar a cota do cliente quando a consulta nem sairia.
+        client = current_client.get()
+        if client is not None and not self.client_limiter.allow(client):
+            raise AirProviderUnavailableError(
+                "client_rate_limited",
+                "Limite de consultas aéreas ao vivo por hora atingido. Tente de novo mais tarde.",
+            )
 
     def usage(self) -> Dict[str, Any]:
         """Saldo estimado de requests do Ignav, para a rota de status."""
         with self.session_factory() as session:
             used = self.requests_used_since_snapshot(session)
+            used_24h = self._billed_since(session, self._day_start())
+            used_month = self._billed_since(session, self._month_start())
         left = self.requests_remaining - used
         return {
             "provider": self.provider_name,
@@ -210,6 +249,10 @@ class AirQuoteService:
             "requests_used_since_snapshot": used,
             "requests_left": max(0, left),
             "safety_margin": self.safety_margin,
+            "requests_last_24h": used_24h,
+            "daily_cap": self.daily_cap,
+            "requests_this_month": used_month,
+            "monthly_cap": self.monthly_cap,
         }
 
     # ------------------------------------------------------------------ cache
